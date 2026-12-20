@@ -1,0 +1,6 @@
+{
+  "appId": "com.sightwordstars.app",
+  "appName": "Sight Word Stars",
+  "webDir": "www",
+  "android": { "allowMixedContent": false }
+}
