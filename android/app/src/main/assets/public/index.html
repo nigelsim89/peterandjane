@@ -1,0 +1,792 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sight word stars</title>
+<meta name="description" content="A sight-word reading game for young children with 12 levels built from the classic Peter and Jane key words. Each stage shows flashcards, reads each word aloud and asks the child to say it back, then tests the words in random order. Children collect stars and stickers in a sticker book as they pass stages. Bright, playful flashcard app.">
+<style>
+@font-face{font-family:Andika;font-weight:400;src:url(fonts/andika-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:Andika;font-weight:700;src:url(fonts/andika-latin-700-normal.woff2) format("woff2")}
+@font-face{font-family:"Baloo 2";font-weight:500;src:url(fonts/baloo-2-latin-500-normal.woff2) format("woff2")}
+@font-face{font-family:"Baloo 2";font-weight:700;src:url(fonts/baloo-2-latin-700-normal.woff2) format("woff2")}
+@font-face{font-family:"Baloo 2";font-weight:800;src:url(fonts/baloo-2-latin-800-normal.woff2) format("woff2")}
+</style>
+<script>
+window.NATIVE = (function () {
+  var C = window.Capacitor;
+  if (!C || !C.isNativePlatform || !C.isNativePlatform()) return webSpeech();
+  var SR = C.Plugins.SpeechRecognition, TTS = C.Plugins.TextToSpeech;
+  var cb = { p: [], f: [], s: [] };
+  function emit(k, v) { cb[k].forEach(function (f) { try { f(v); } catch (e) {} }); }
+  var dictation = {
+    onPartial: function (f) { cb.p.push(f); }, onFinal: function (f) { cb.f.push(f); }, onState: function (f) { cb.s.push(f); },
+    start: function () {
+      return (async function () {
+        var st = await SR.checkPermissions();
+        if (st.speechRecognition !== 'granted') st = await SR.requestPermissions();
+        if (st.speechRecognition !== 'granted') throw { code: 'not_granted' };
+        var av = await SR.available();
+        if (!av.available) throw { code: 'no_speech_service' };
+        emit('s', { state: 'listening' });
+        SR.start({ language: 'en-GB', maxResults: 5, partialResults: false, popup: false })
+          .then(function (r) { ((r && r.matches) || []).forEach(function (t) { emit('f', { text: t }); }); })
+          .catch(function () {})
+          .finally(function () { emit('s', { state: 'idle', reason: 'done' }); });
+      })();
+    },
+    stop: function () { return SR.stop().catch(function () {}); }
+  };
+  var tts = {
+    speak: function (text) { return TTS.speak({ text: text, lang: 'en-GB', rate: 0.85, pitch: 1.05, volume: 1, category: 'playback' }); },
+    stop: function () { TTS.stop().catch(function () {}); }
+  };
+  var askMic = function () {
+    return SR.requestPermissions().then(function (st) { return st.speechRecognition === 'granted' ? 'granted' : 'denied'; }).catch(function () { return 'denied'; });
+  };
+  return { dictation: dictation, tts: tts, askMic: askMic };
+
+  /* In an ordinary browser tab: the browser's own speech recognition (Chrome, Edge, Safari). */
+  function webSpeech() {
+    var Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    var phone = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+    if (!Rec) return { web: true, dictation: null, tts: null, askMic: askMicWeb };
+    var cb = { p: [], f: [], s: [] }, rec = null, live = false, endWait = null, wanted = false, restarts = 0, heardAny = false;
+    function emit(k, v) { cb[k].forEach(function (f) { try { f(v); } catch (e) {} }); }
+    function begin(res, rej, hint, again) {
+      var me = new Rec(), settled = !!again, lastErr = '', gotText = false;
+      rec = me;
+      me.lang = 'en-GB'; me.interimResults = true; me.maxAlternatives = 5; me.continuous = !phone;
+      me.onstart = function () { if (rec !== me) return; live = true; if (again) return; settled = true; res(); emit('s', { state: 'listening' }); };
+      me.onresult = function (e) {
+        if (rec !== me) return;
+        for (var i = e.resultIndex; i < e.results.length; i++) {
+          var r = e.results[i];
+          for (var j = 0; j < r.length; j++) { if (r[j].transcript) { gotText = true; heardAny = true; } emit(r.isFinal ? 'f' : 'p', { text: r[j].transcript }); }
+        }
+      };
+      me.onerror = function (e) {
+        if (rec !== me) return;
+        lastErr = e.error || 'error';
+        if (!settled) { settled = true; rej({ code: (e.error === 'not-allowed' || e.error === 'service-not-allowed') ? 'not_granted' : e.error }); }
+      };
+      me.onend = function () {
+        if (endWait && endWait.rec === me) { var w = endWait; endWait = null; w.done(); }
+        if (rec !== me) return;
+        live = false; rec = null;
+        if (!settled) { settled = true; rej({ code: lastErr || 'ended_early' }); return; }
+        /* Chrome sometimes stops early without hearing a word: quietly listen again while the app still wants to. */
+        var fatal = /not-allowed|service-not-allowed|audio-capture|network|language-not-supported/.test(lastErr);
+        if (wanted && !heardAny && !fatal && restarts < (phone ? 3 : 5)) { restarts++; begin(res, rej, hint, true); return; }
+        wanted = false;
+        emit('s', { state: 'idle', reason: heardAny ? 'done' : (lastErr || 'ended_early') });
+      };
+      try { me.start(); } catch (err) { rec = null; settled = true; rej({ code: 'start_failed' }); }
+    }
+    /* Phones let only one thing use the microphone, so recording for playback is computer-only. */
+    return { web: true, phone: phone, tts: null, askMic: askMicWeb, rec: phone ? null : makeRecorder(), dictation: {
+      onPartial: function (f) { cb.p.push(f); }, onFinal: function (f) { cb.f.push(f); }, onState: function (f) { cb.s.push(f); },
+      start: function (hint) {
+        wanted = true; restarts = 0; heardAny = false;
+        return new Promise(function (res, rej) {
+          var old = rec;
+          if (!old) return begin(res, rej, hint);
+          /* The last listen is still closing: wait for it to end, then start a fresh one. */
+          rec = null;
+          var timer = setTimeout(function () { if (endWait) { endWait = null; begin(res, rej, hint); } }, 800);
+          endWait = { rec: old, done: function () { clearTimeout(timer); begin(res, rej, hint); } };
+          try { old.abort(); } catch (e) {}
+        });
+      },
+      stop: function () { wanted = false; try { rec && rec.stop(); } catch (e) {} return Promise.resolve(); }
+    } };
+  }
+  function makeRecorder() {
+    if (!window.MediaRecorder || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return null;
+    var stream = null, mr = null, chunks = [], ctx = null, an = null, buf = null, url = null;
+    function cleanup() { try { if (stream) stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {} stream = null; an = null; }
+    return {
+      start: function () {
+        if (mr && mr.state !== 'inactive') { try { mr.onstop = null; mr.stop(); } catch (e) {} }
+        cleanup();
+        return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).then(function (s) {
+          stream = s; chunks = [];
+          mr = new MediaRecorder(s);
+          mr.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+          mr.start();
+          try {
+            ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+            if (ctx.state === 'suspended') ctx.resume();
+            an = ctx.createAnalyser(); an.fftSize = 512; buf = new Uint8Array(an.fftSize);
+            ctx.createMediaStreamSource(s).connect(an);
+          } catch (e) { an = null; }
+          return true;
+        }).catch(function () { cleanup(); return false; });
+      },
+      level: function () {
+        if (!an) return 0;
+        an.getByteTimeDomainData(buf);
+        var m = 0; for (var i = 0; i < buf.length; i++) { var v = Math.abs(buf[i] - 128); if (v > m) m = v; }
+        return Math.min(1, m / 50);
+      },
+      stop: function () {
+        return new Promise(function (res) {
+          if (!mr || mr.state === 'inactive') { cleanup(); return res(null); }
+          var r = mr;
+          r.onstop = function () {
+            var b = new Blob(chunks, { type: r.mimeType || 'audio/webm' });
+            cleanup();
+            if (url) URL.revokeObjectURL(url);
+            url = b.size > 1000 ? URL.createObjectURL(b) : null;
+            res(url);
+          };
+          try { r.stop(); } catch (e) { cleanup(); res(null); }
+        });
+      }
+    };
+  }
+  function askMicWeb() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.resolve('unknown');
+    return navigator.mediaDevices.getUserMedia({ audio: true })
+      .then(function (s) { s.getTracks().forEach(function (t) { t.stop(); }); return 'granted'; })
+      .catch(function (e) { return (e && e.name === 'NotFoundError') ? 'no_mic' : 'denied'; });
+  }
+})();
+</script>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffd23f,#14213d);--band:light-dark(#fff3c4,#1d2d50);--card:light-dark(#ffffff,#22355f);--ink:light-dark(#1d1a14,#fdf7e3);--soft:light-dark(#6b5d35,#b9c3da);--blue:light-dark(#1769c2,#5aa9ff);--red:light-dark(#e2323f,#ff5a66);--green:light-dark(#1f9d55,#44d17f);--line:light-dark(#1d1a14,#0b1428)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 "Baloo 2",system-ui,sans-serif;overflow-x:clip;min-height:100vh}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+button:focus-visible{outline:4px solid var(--blue);outline-offset:3px}
+h1,h2,h3{margin:0;line-height:1.05;font-weight:800}
+.word{font-family:Andika,"Comic Sans MS",system-ui,sans-serif}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 16px;max-width:1000px;margin:auto}
+.brand{font-weight:800;font-size:22px;display:flex;align-items:center;gap:8px;margin-right:auto}
+.brand svg{width:34px;height:34px}
+.chip{display:inline-flex;align-items:center;gap:6px;background:var(--card);border:3px solid var(--line);border-radius:999px;padding:4px 14px;font-weight:700;min-height:44px}
+.chip svg{width:22px;height:22px}
+.bump{animation:bump .5s}
+@keyframes bump{40%{transform:scale(1.25)}}
+main{max-width:1000px;margin:auto;padding:0 16px 40px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:52px;padding:8px 22px;border-radius:18px;border:3px solid var(--line);background:var(--card);font-weight:800;font-size:19px;box-shadow:0 5px 0 var(--line);transition:transform .1s}
+.btn:active{transform:translateY(4px);box-shadow:0 1px 0 var(--line)}
+.btn.go{background:var(--green);color:#fff}
+.btn.blue{background:var(--blue);color:#fff}
+.btn svg{width:24px;height:24px}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:center}
+.sub{color:var(--soft)}
+</style>
+<header>
+  <div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M20 3l5 11 12 1-9 8 3 12-11-6-11 6 3-12-9-8 12-1z" fill="#ffb400" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/></svg>Sight word stars</div>
+  <button class="chip" id="who" aria-label="Learner and grown-up settings"></button>
+  <span class="chip" id="starChip" title="Stars"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M20 3l5 11 12 1-9 8 3 12-11-6-11 6 3-12-9-8 12-1z" fill="#ffb400" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/></svg><b id="stars">0</b></span>
+  <button class="chip" id="stickChip" title="Sticker book"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="5" y="5" width="30" height="30" rx="8" fill="#ff7eb6" stroke="currentColor" stroke-width="2.5"/><path d="M35 22 22 35" stroke="currentColor" stroke-width="2.5"/><path d="M35 22v5a8 8 0 0 1-8 8h-5c0-7 6-13 13-13z" fill="#fff" stroke="currentColor" stroke-width="2.5"/></svg><b id="stickers">0</b></button>
+</header>
+
+<style>
+.hero{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:20px;align-items:center;margin:8px 0 22px}
+.hero h1{font-size:clamp(34px,6vw,52px)}
+.hero p{margin:10px 0 0;font-size:18px}
+.demo{background:var(--card);border:4px solid var(--line);border-radius:28px;padding:24px;text-align:center;transform:rotate(-2deg);box-shadow:8px 8px 0 var(--line)}
+.demo .word{font-size:clamp(54px,10vw,88px);font-weight:700}
+@media(max-width:640px){.hero{grid-template-columns:1fr}.demo{display:none}}
+.path{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px}
+.lvl{position:relative;text-align:left;background:var(--card);border:3px solid var(--line);border-radius:22px;padding:14px 14px 12px;box-shadow:0 6px 0 var(--line);min-height:150px;display:flex;flex-direction:column;gap:4px}
+.lvl .n{font-size:40px;font-weight:800;line-height:1}
+.lvl .t{font-weight:700;line-height:1.15}
+.lvl .bar{height:12px;border-radius:9px;background:var(--band);border:2px solid var(--line);margin-top:auto;overflow:hidden}
+.lvl .bar i{display:block;height:100%;background:var(--green)}
+.lvl.lock{opacity:.55;box-shadow:none}
+.lvl.done{background:var(--band)}
+.lvl .medal{position:absolute;top:8px;right:10px;font-size:34px}
+.lvl .lk{position:absolute;top:12px;right:12px;width:26px;height:26px}
+.micask{display:flex;align-items:center;gap:14px;flex-wrap:wrap;background:var(--card);border:4px solid var(--line);border-radius:22px;padding:12px 16px;margin:6px 0 14px;box-shadow:0 6px 0 var(--line)}
+.micask div{width:54px;height:54px;border-radius:50%;background:var(--red);color:#fff;display:grid;place-items:center;flex:none}
+.micask div svg{width:30px;height:30px}
+.micask p{margin:0;font-weight:700;font-size:19px;flex:1 1 220px}
+</style>
+<main id="app" aria-live="polite"></main>
+
+<style>
+.top{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:6px 0 16px}
+.top h2{font-size:clamp(26px,4.5vw,38px);margin-right:auto}
+.stages{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:14px}
+.stg{aspect-ratio:1;border-radius:50%;border:3px solid var(--line);background:var(--card);font-weight:800;font-size:26px;display:grid;place-items:center;box-shadow:0 5px 0 var(--line);position:relative}
+.stg.done{background:var(--band);font-size:44px}
+.stg.lock{opacity:.45;box-shadow:none;cursor:default}
+.stg.next{background:var(--green);color:#fff;animation:pulse 1.6s infinite}
+@keyframes pulse{50%{transform:scale(1.07)}}
+.stg small{position:absolute;bottom:-4px;right:-4px;background:var(--line);color:#fff;font-size:13px;border-radius:999px;padding:0 7px}
+.play{display:grid;justify-items:center;gap:18px;text-align:center}
+.dots{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.dots i{width:16px;height:16px;border-radius:50%;border:2px solid var(--line);background:var(--card)}
+.dots i.on{background:var(--blue)}.dots i.ok{background:var(--green)}.dots i.bad{background:var(--red)}
+.phase{font-weight:800;font-size:15px;background:var(--line);color:#fff;border-radius:999px;padding:3px 14px}
+.flash{width:min(560px,100%);min-height:clamp(220px,40vh,320px);background:var(--card);border:5px solid var(--line);border-radius:34px;display:grid;place-items:center;padding:20px;box-shadow:10px 10px 0 var(--line);position:relative}
+.flash .word{font-size:clamp(64px,16vw,132px);font-weight:700;line-height:1.1;overflow-wrap:anywhere}
+.flash.pop{animation:pop .45s}
+@keyframes pop{0%{transform:scale(.8) rotate(-4deg);opacity:0}100%{transform:none;opacity:1}}
+.flash.yes{border-color:var(--green)}.flash.no{animation:shake .4s}
+@keyframes shake{25%{transform:translateX(-10px)}75%{transform:translateX(10px)}}
+.hear{position:absolute;top:12px;right:12px;width:56px;height:56px;border-radius:50%;background:var(--band);border:3px solid var(--line);display:grid;place-items:center}
+.hear svg{width:30px;height:30px}
+.say{font-size:22px;font-weight:700;min-height:34px}
+.mic{width:110px;height:110px;border-radius:50%;background:var(--red);color:#fff;border:5px solid var(--line);box-shadow:0 7px 0 var(--line);display:grid;place-items:center}
+.mic svg{width:54px;height:54px}
+.mic.on{animation:listen 1s infinite;background:var(--green)}
+@keyframes listen{50%{box-shadow:0 0 0 18px color-mix(in srgb,var(--green) 35%,transparent),0 7px 0 var(--line)}}
+.mic:disabled{opacity:.5}
+.mic.on.lvl{animation:none;box-shadow:0 0 0 calc(4px + var(--lv,0) * 34px) color-mix(in srgb,var(--green) 40%,transparent),0 7px 0 var(--line);transition:box-shadow .06s}
+.heard{display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;min-height:52px;font-size:19px}
+.heard b{font-size:24px}
+.heard .btn{min-height:46px;font-size:17px;padding:6px 16px}
+.gu{display:flex;gap:14px;justify-content:center}
+.gu .btn{min-width:120px}
+.burst{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:30}
+.burst i{position:absolute;top:-20px;width:14px;height:18px;border-radius:3px;animation:fall 1.8s ease-in forwards}
+@keyframes fall{to{transform:translateY(110vh) rotate(720deg)}}
+.reveal{font-size:clamp(110px,26vw,170px);line-height:1;filter:drop-shadow(0 6px 0 var(--line));animation:spin .9s}
+@keyframes spin{0%{transform:scale(0) rotate(-200deg)}100%{transform:none}}
+.missed{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+@media(max-width:600px){.flash{min-height:190px;box-shadow:6px 6px 0 var(--line)}.play{gap:12px}.top{margin:0 0 8px}.mic{width:96px;height:96px}header{padding:8px 16px}.brand{font-size:19px}}
+.missed span{background:var(--card);border:3px solid var(--red);border-radius:14px;padding:4px 14px;font-size:30px}
+</style>
+
+<style>
+.album{display:grid;gap:18px}
+.page{background:var(--card);border:3px solid var(--line);border-radius:22px;padding:14px}
+.page h3{font-size:21px;margin-bottom:8px}
+.slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(54px,1fr));gap:8px}
+.slots span{aspect-ratio:1;border-radius:14px;display:grid;place-items:center;font-size:34px;background:var(--band);border:2px dashed var(--soft)}
+.slots span.got{border:2px solid var(--line);background:var(--card);transform:rotate(var(--r))}
+.slots span.medal{border-color:#d9a400;background:#fff3c4}
+dialog{border:4px solid var(--line);border-radius:24px;background:var(--card);color:var(--ink);padding:20px;width:min(460px,92vw)}
+dialog::backdrop{background:#0008}
+dialog h3{font-size:26px;margin-bottom:10px}
+.field{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:2px dashed var(--band)}
+.field label{font-weight:700}
+.field small{display:block;font-weight:500;color:var(--soft);line-height:1.3}
+input[type=text]{font:inherit;font-size:16px;padding:8px 12px;border-radius:12px;border:3px solid var(--line);background:var(--bg);color:var(--ink);min-height:44px;width:100%}
+input[type=checkbox]{width:28px;height:28px;accent-color:var(--green);flex:none}
+.kids{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}
+.kids button{border:3px solid var(--line);border-radius:999px;padding:4px 14px;min-height:44px;font-weight:700}
+.kids button.on{background:var(--green);color:#fff}
+.note{font-size:14px;color:var(--soft);margin-top:10px}
+</style>
+<dialog id="dlg"></dialog>
+<div class="burst" id="burst"></div>
+
+<script>
+{
+const LEVELS = [{"n":1,"t":"Play with us","w":["Peter","Jane","and","here","is","the","dog","likes","I","a","shop","toy","in","has","ball","tree"]},{"n":2,"t":"We have fun","w":["Pat","they","are","water","fun","come","it","says","have","he","look","fish","wants","no","you","some","for","this","can","jump","into","we","to","go","yes","sweets","home"]},{"n":3,"t":"Things we like","w":["play","up","at","down","on","boat","see","get","me","cake","please","station","train","with","rabbits","one","that","man","help","Mummy","Daddy","car","good","police","an","apple","give","flowers","red","boys","was","bus","girls","school","tea","bed"]},{"n":4,"t":"Things we do","w":["make","she","let","will","draw","us","house","children","be","off","there","then","things","puts","work","away","his","fire","big","keep","little","my","two","her","farm","horse","thank","cows","milk","him","what","do","cat","all","sea","game","games","or","read","DANGER","not","stop"]},{"n":5,"t":"Where we go","w":["walk","hill","by","where","now","them","pigs","of","talk","about","top","eat","sun","going","sit","afternoon","said","so","run","after","pull","out","must","but","chair","asks","had","our","from","street","soon","as","window","more","who","other","which","bag","again","takes","brother","men","sister","know","how","saw"]},{"n":6,"t":"Our friends","w":["Pam","lives","best","your","three","their","baby","father","round","time","mother","eggs","friend","Tom","doll","Ann","today","when","tells","next","door","Mr","Mrs","Green","Bob","every","day","find","birds","if","four","Mary","very","much","own","gave","garden","fly","don't","Molly","loves","hat","hot","wet","Grandmother","Grandfather","old","does","because","teacher","been","before"]},{"n":7,"t":"Happy holiday","w":["holiday","Aunty","Uncle","fast","road","too","along","nice","dear","am","over","o'clock","sands","calls","bring","always","why","back","another","money","donkey","first","Punch","Judy","any","wish","could","pier","end","motor","would","morning","may","were","seats","five","happy","think","café","ice-cream","rain","write","letter","hope","well","send","van","many","buy","new","hand","blue","found","never","kite","did","just","should","right","way","woman","woods","picnic","place","present","picture","book"]},{"n":8,"t":"Sunny days","w":["summer","long","glad","sunny","came","last","week","slow","head","night","made","stable","went","barn","hide","seek","goes","once","closed","logs","opens","black","puppy","drink","learn","got","lost","ran","chicks","only","yellow","lovely","wall","hear","sing","name","box","pencils","pens","ink","use","butterfly","butterflies","white","watch","cricket","cap","bat","ENTRANCE","EXIT","means","hit","nothing","better","than","under","dinner","table","swim","dive","plenty","people","room","left","year","weather","bad","beautiful","Queen","clothes","dressing","these","lots","cup","those","Christmas","fell","fall","pick","fruit","both","until","picked","jam","bought","tent","push","wait","park","PRIVATE","sat"]},{"n":9,"t":"Games we like","w":["skipping","rope","gun","balloons","scrapbooks","show","skip","quickly","turn","shoots","blow","face","paints","won't","can't","cowboys","Indians","tries","throws","sticks","fine","cowgirl","fight","hurt","climbs","pretends","hospital","doctor","nurse","arm","sometimes","photographs","laughs","hold","its","camera","colour","pretty","himself","taking","herself","without","anyone","also","camp","together","course","grass","having","dark","inside","roof","floor","through","explore","empty","nobody","treasure","hunt","outside","someone","cards","hid","six","small","clock","writing","raining","blowing","bubbles","doing","same","far","rocks","while","deep","it's","sky","warm","collect","interesting","ought","cook","kitchen","themselves","enjoy","ready","real","toffee","forget","eight","each","aeroplane","making","fit","parts","model","town","building","set","sports","race","against","wins","jumping","jigsaw","puzzle","piece","slowly","cupboard"]},{"n":10,"t":"Adventure","w":["rich","near","cousins","older","island","brought","large","edge","gone","drive","John","Simon","rows","isn't","behind","tied","buoy","engine","move","starts","past","towards","around","close","shore","across","else","mainland","beach","bathe","nearly","below","stream","flows","answers","might","try","young","telescope","rocket","sent","during","fishing","rods","tins","food","let's","side","shining","bridge","afraid","easily","becomes","quite","swimming","further","darker","storm","heavily","thunder","lightning","seem","funny","feel","colds","dry","doesn't","didn't","anything","soup","biscuits","few","stopped","damaged","smashed","badly","we'll","able","wrong","raft","decide","exciting","ties","paddles","hard","I'll","tired","though","most","however","although","luck","strong","heavy","leave","stand","rests","getting","stay","worry","light","seen","minutes","I'm","sure","busy","sleep","wakes","wash","catch","breakfast","coming","tried","safe","drove","river","bank","bend","castle","flashing","using","mirror","nine","ten","drawbridge","happened","bottles","throw","paper","message","alone","ill","Philip","Jones","suddenly","broke","asleep","telephone","awake","tools","mend","ambulance","moving","told","arrange","fitted","television","secret","used","interest","taken","mark","panels","trapdoor","steps","locked","helping","keys","unlock","valuable","took","leather","rings","coins","gold","sell"]},{"n":11,"t":"Mystery and carnival","w":["village","knew","Ron","Dare","fourteen","hair","missing","wore","arrive","dirty","accident","smoke","dinghy","news","thought","hiding","footprints","dried","search","outboard","done","smooth","marks","agreed","whose","name-plate","owner's","careful","envelope","enough","frightened","perhaps","somewhere","pinned","remembered","appeared","oh","counted","pay","honest","launch","led","straight","post","tall","platform","ladder","ground","followed","happening","heard","disappeared","joined","spread","distance","cover","whole","thick","wrote","mystery","even","hollow","poor","lonely","tomorrow","suppose","couldn't","explained","need","touch","report","spoke","delighted","early","surprise","hidden","different","bushes","still","entered","front","noticed","hurried","airfield","plan","promised","ago","helicopter","safety","straps","fasten","useful","rise","air","low","parachute","land","questions","kept","threw","met","reach","quietly","sounds","flight","flew","twice","expected","visitor","later","son","noise","stood","hallo","between","fear","story","several","happily","recently","business","caught","replied","angry","kind","sorry","carnival","fair","procession","fancy","lorry","decorated","idea","entry","spaceship","astronauts","drew","wire","chalks","background","list","suits","cardboard","silver","rubber","foam","floating","foot","prize","won","wear","fairy","mask","myself","crowd","music","band","easy","hall","mirrors","paid","glass","thin","short","fat","monkey","soldier","gipsy","chose","bell","held","hammer","above","block","shot","harness","slide","charge","care","pet","animals","biggest","spent","corner","handle","stall","grown","dip","parcels","bigger","planks","handrail","flame","tank","pour","silence","splashed","clapped","torchlight","firework","display","dancing"]},{"n":12,"t":"Holiday camp and mountains","w":["being","built","hundreds","ages","tunnel","examine","shone","ahead","stretched","dangerous","drawn","smugglers","possible","allowed","repairs","cave","returned","finished","carried","listen","middle","besides","natural","brick","third","added","fourth","longest","higher","neither","nor","gap","leads","shall","crawl","feet","daylight","wide","pile","bottom","second","flat","ledge","tide","strange","silent","amongst","inland","figure","shirt","changed","alarm","chase","yourselves","visited","unusual","reason","workmen","staff","became","announced","Gala","events","Junior","Competition","winner","builder's","foreman","difficult","pool","yet","nearby","pleasure","imagine","bulldozer","centre","twenty","swimmers","relay","teams","party","share","pitched","felt","since","prepared","stars","pair","lay","cliff","mysterious","signal","began","slight","eyes","sight","believe","sharp","meant","uniform","enquiries","duty","darkness","result","parents","binoculars","somehow","manager","evening","speaking","contents","jewellery","notebook","doubt","customs","yards","click","shut","attempted","failed","shouting","free","medicine","documents","reward","spending","discussed","sold","club","gym","coffee bar","record","furniture","equipment","members","fees","forty","meeting","curtains","groups","formed","punchball","often","basketball","exercise","machine","mats","judo","Robert","mountain","lift","cable","snow","winter","partly","chance","boots","guide","fresh","clouds","sunshine","pleasant","really","wonderful","view","almost","path","valley","rose","steeply","upwards","double","break","tickets","remained","downwards","passed","tiny","clear","months","slopes","mentioned","Dirk","spare","shopkeeper","smiling","intended","arrangements","weekend","meanwhile","matches","scored","points","instruments","Pop","bills","film","trip","meal","ate","outdoors","checked","sandwiches","pointed","stones","switched","sheep","bleating","loud","trouble","hole","fallen","die","overhanging","branch","securely","canvas","pack","sling","firm","grip","slip","struggle","ravine","wooden","swiftly","crossed","goat","dislodged","crashed","brief","newspaper","sheltered","safely","journey","peak","broken","described","fixed","untied","goodbye","suggested","preparations","activities","include","invitations","refreshments","great","success","exhibition","handwork"]}];
+const STAGE = 6;
+const STICKERS = [
+ ["🐶","🐱","🐰","🐻","🐼","🐨","🦊","🐯","🦁","🐮","🐷","🐸"],
+ ["🐟","🐠","🐬","🐳","🦀","🐙","🦑","🐢","🦭","🐚","🪼","🦈"],
+ ["🍎","🍌","🍓","🍒","🍉","🍇","🍰","🧁","🍪","🍩","🍭","🍦"],
+ ["🐄","🐖","🐑","🐐","🐔","🐣","🦆","🐴","🚜","🌽","🥕","🐓"],
+ ["🚗","🚌","🚂","🚲","🛴","🚒","🚑","🚓","🚕","🛺","🚤","🚁"],
+ ["🌻","🌷","🌹","🌼","🌸","🍄","🐝","🐞","🦋","🐛","🌳","🪴"],
+ ["🏖️","⛱️","🪁","🎈","🍨","🌊","🐚","🦀","⛵","🏰","🩴","🕶️"],
+ ["☀️","🌈","⛅","🍉","🧺","🏕️","🦗","🪲","🌾","🐌","🦔","🍓"],
+ ["⚽","🏀","🎾","🏓","🎯","🪀","🧩","🎨","🛝","🏏","🥏","🎲"],
+ ["🏝️","🛶","⚓","🧭","🔭","🚀","🦜","🐒","🌴","⛵","🏴‍☠️","🗝️"],
+ ["🎡","🎠","🎪","🤹","🎭","🥁","🎺","🎆","🎇","🍿","🎟️","🪄"],
+ ["⛰️","🏔️","🚡","🧗","🐐","🌲","🦅","❄️","⛺","🔦","🗺️","🦉"]
+];
+const PRAISE = ["Well done!","Super!","Great reading!","Brilliant!","You got it!","Fantastic!","Hooray!"];
+const ICON = {
+ mic:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5M8.5 21.5h7"/></svg>',
+ spk:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg>',
+ lock:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
+ back:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+ yes:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg>',
+ no:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>'
+};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pick = a => a[Math.floor(Math.random()*a.length)];
+const shuffle = a => { a = a.slice(); for (let i = a.length-1; i > 0; i--) { const j = Math.floor(Math.random()*(i+1)); [a[i],a[j]] = [a[j],a[i]]; } return a; };
+const use = n => (window.NATIVE && (window.NATIVE.web ? n === 'dictation' || n === 'tts' : window.NATIVE[n])) ? Promise.resolve(window.NATIVE[n]) : (window.claude && window.claude.use) ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
+
+/* ---------- levels and stages ---------- */
+const STAGES = LEVELS.map(l => { const w = l.w, n = Math.ceil(w.length/STAGE), out = []; for (let i = 0; i < n; i++) out.push(w.slice(Math.round(i*w.length/n), Math.round((i+1)*w.length/n))); return out; });
+const stickerFor = (L, s) => STICKERS[L-1][s % 12];
+
+/* ---------- saved progress ---------- */
+const LS = 'sightWordStars.v1';
+const blankKid = () => ({ stars: 0, cleared: {}, gentle: true, grownUp: false });
+let store = { v: 1, ts: 0, cur: 'Reader', kids: { Reader: blankKid() } };
+try { const s = JSON.parse(localStorage.getItem(LS) || 'null'); if (s && s.kids) store = s; } catch (e) {}
+const kid = () => store.kids[store.cur] || (store.kids[store.cur] = blankKid());
+const isCleared = (L, s) => !!kid().cleared[L + '-' + s];
+const levelDone = L => STAGES[L-1].every((_, s) => isCleared(L, s));
+const levelOpen = L => L === 1 || levelDone(L-1);
+const stageOpen = (L, s) => levelOpen(L) && (s === 0 || isCleared(L, s-1));
+const clearedCount = L => STAGES[L-1].filter((_, s) => isCleared(L, s)).length;
+const stickerTotal = () => Object.keys(kid().cleared).length + LEVELS.filter(l => levelDone(l.n)).length;
+
+let db = null, docRef = null, saving = false, again = false;
+function save() {
+  store.ts = Date.now();
+  try { localStorage.setItem(LS, JSON.stringify(store)); } catch (e) {}
+  pushDb();
+}
+async function pushDb() {
+  if (!docRef) return;
+  if (saving) { again = true; return; }
+  saving = true;
+  try { await docRef.set(JSON.parse(JSON.stringify(store))); } catch (e) {}
+  saving = false;
+  if (again) { again = false; pushDb(); }
+}
+(async () => {
+  const [d, u] = await Promise.all([use('db'), use('user')]);
+  if (!d || !u || !u.id) return;
+  try {
+    const id = await u.id(); if (!id) return;
+    db = d; docRef = db.doc('data/users/' + id + '/progress');
+    const snap = await docRef.get();
+    if (snap.exists) {
+      const remote = snap.data();
+      if (remote && remote.kids && (remote.ts || 0) >= (store.ts || 0)) { store = JSON.parse(JSON.stringify(remote)); try { localStorage.setItem(LS, JSON.stringify(store)); } catch (e) {} paintHead(); if (route.v === 'home' || route.v === 'level' || route.v === 'stickers') go(route); }
+      else if (!snap.metadata || !snap.metadata.fromCache) pushDb();
+    } else if (!snap.metadata || !snap.metadata.fromCache) pushDb();
+  } catch (e) {}
+})();
+
+/* ---------- voice out ---------- */
+let tts = null;
+use('tts').then(t => { tts = t; });
+function say(text) {
+  return new Promise(async res => {
+    if (tts) { try { await tts.speak(text, { rate: 0.8, language: 'en' }); return res(); } catch (e) {} }
+    try {
+      const u = new SpeechSynthesisUtterance(text); u.rate = 0.8; u.lang = 'en-GB';
+      const v = speechSynthesis.getVoices().find(v => /en-GB/i.test(v.lang)) || speechSynthesis.getVoices().find(v => /^en/i.test(v.lang)); if (v) u.voice = v;
+      u.onend = res; u.onerror = res; speechSynthesis.cancel(); speechSynthesis.speak(u);
+      setTimeout(res, 3500);
+    } catch (e) { res(); }
+  });
+}
+const hush = () => { try { tts && tts.stop(); } catch (e) {} try { speechSynthesis.cancel(); } catch (e) {} };
+
+/* ---------- listening ---------- */
+let dict = null, dictKnown = false, micRefused = false, listen = null, micNote = 'Checking for the microphone…';
+const micTimer = setTimeout(() => { if (!dictKnown) { dictKnown = true; micNote = 'The microphone did not answer, so a grown-up can check each word for now.'; if (route.v === 'learn' || route.v === 'test') paintControls(); } }, 8000);
+use('dictation').then(d => {
+  clearTimeout(micTimer);
+  dict = d; dictKnown = true;
+  micNote = d ? (window.NATIVE && !window.NATIVE.web ? 'Microphone ready. If nothing is heard, check the Google app and speech services are installed and microphone permission is allowed for Sight Word Stars.' : 'Microphone ready. Tap the red button, then say the word.') : (/SamsungBrowser/i.test(navigator.userAgent) ? 'Samsung Internet can\'t listen. Open this page in Chrome instead, or use the Android app.' : 'This browser can\'t listen. Use Chrome or Safari (or Edge on a computer), or the Android app.') + ' A grown-up can check each word instead.';
+  if (d) {
+    d.onPartial(({ text }) => heard(text));
+    d.onFinal(({ text }) => heard(text));
+    d.onState(({ state, reason }) => {
+      if (state === 'listening' && listen) { listen.live = true; beep(); const m = $('mic'); if (m) m.classList.add('on'); setSay('Listening… say the word!'); clearTimeout(listen.timer); listen.timer = setTimeout(() => { try { dict.stop(); } catch (e) {} setTimeout(finishListen, 1500); }, 6000); }
+      if (state === 'idle' && listen) { listen.reason = reason; setTimeout(finishListen, 350); }
+    });
+  }
+  if (route.v === 'learn' || route.v === 'test') paintControls();
+});
+const useMic = () => dict && !micRefused && !kid().grownUp;
+function startListen(target, cb) {
+  hush();
+  listen = { target, texts: [], ok: false, cb };
+  let p;
+  try { p = dict.start(target); } catch (e) { p = Promise.reject(e); }
+  showHeard('');
+  const recr = recorder();
+  if (recr) { const me = listen; recr.start().then(ok => { if (ok && listen === me) meter(me); }); }
+  Promise.resolve(p).catch(e => {
+    const code = (e && (e.code || e.message)) || String(e);
+    if (/not_granted/.test(code)) { micRefused = true; micNote = 'The microphone was turned off for this page. Allow it in the browser or phone settings, then reload. Until then a grown-up can check each word.'; }
+    else micNote = 'The microphone could not start (' + code + '). Tap the red button to try again, or turn on grown-up checking.';
+    if (listen) { listen.failed = true; listen.code = code; finishListen(); }
+  });
+  listen.timer = setTimeout(() => { try { dict.stop(); } catch (e) {} setTimeout(finishListen, 900); }, 15000);
+  setSay('Starting the microphone…');
+}
+const WHY = {
+  'no-speech': "I didn't hear anything. Tap the button and say it a bit louder!",
+  'network': "The speech service couldn't be reached (network). Check the internet. Edge sometimes fails here: try Chrome.",
+  'audio-capture': 'No microphone was found. Check one is plugged in and not used by another app.',
+  'not-allowed': 'The microphone is blocked. Click the padlock by the web address and allow the microphone.',
+  'service-not-allowed': (window.NATIVE && window.NATIVE.phone && /iPhone|iPad|Macintosh/.test(navigator.userAgent)) ? 'Speech recognition is off. On iPhone or iPad, turn on Settings > Siri (or Apple Intelligence & Siri) and Settings > General > Keyboard > Enable Dictation, then reload.' : 'Speech recognition is turned off in this browser. Try Chrome.',
+  'language-not-supported': 'This browser does not support English speech recognition here. Try Chrome.',
+  'aborted': 'Listening was stopped. Tap the button to try again.',
+  'ended_early': "Listening stopped before any words were heard. Tap the button, wait for green, then say the word."
+};
+function whyNothing(l) {
+  if (!l.live) return 'The microphone did not switch on' + (l.reason ? ' (' + l.reason + ')' : '') + '. Tap to try again.';
+  return WHY[l.reason] || ("I didn't hear anything" + (l.reason && l.reason !== 'done' ? ' (' + l.reason + ')' : '') + '. Tap the button and say it a bit louder!');
+}
+/* recording, sound bar, start beep and what was heard */
+let noRecord = false, beepCtx = null;
+try { noRecord = localStorage.getItem('swsNoRecord') === '1'; } catch (e) {}
+const recorder = () => (!noRecord && window.NATIVE && window.NATIVE.rec) || null;
+function meter(me) {
+  const m = $('mic');
+  if (listen !== me) { if (m) m.style.removeProperty('--lv'); return; }
+  const lv = recorder() ? recorder().level() : 0;
+  if (listen.live) me.peak = Math.max(me.peak || 0, lv);
+  if (m) { m.classList.add('lvl'); m.style.setProperty('--lv', lv.toFixed(2)); }
+  requestAnimationFrame(() => meter(me));
+}
+function beep() {
+  try {
+    beepCtx = beepCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = beepCtx.createOscillator(), g = beepCtx.createGain(), n = beepCtx.currentTime;
+    o.frequency.value = 880; g.gain.setValueAtTime(0.0001, n); g.gain.exponentialRampToValueAtTime(0.25, n + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, n + 0.15);
+    o.connect(g); g.connect(beepCtx.destination); o.start(n); o.stop(n + 0.16);
+  } catch (e) {}
+}
+let lastClip = null, pendingVoiced = null;
+function voicedHelp(l) {
+  pendingVoiced = l;
+  const h = $('heard'); if (!h) return;
+  const add = () => { if (!$('guOk') && $('heard')) $('heard').insertAdjacentHTML('beforeend', `<button class="btn go" id="guOk">${ICON.yes} Grown-up: it was right</button>`); };
+  add(); setTimeout(add, 600);
+}
+function showHeard(text, clip) {
+  const h = $('heard'); if (!h) return;
+  if (!text && !clip) { h.innerHTML = ''; return; }
+  h.innerHTML = (text ? `<span>I heard: <b class="word">“${esc(text)}”</b></span>` : `<span>I couldn't make out a word.</span>`) +
+    (clip ? `<button class="btn" id="playMe">${ICON.spk} Hear me</button>` : '');
+}
+function heard(text) {
+  if (!listen || !text) return;
+  listen.texts.push(text);
+  if (match(listen.target, text)) { listen.ok = true; try { dict.stop(); } catch (e) {} finishListen(); }
+}
+function finishListen() {
+  if (!listen) return;
+  const l = listen; listen = null; clearTimeout(l.timer);
+  const m = $('mic'); if (m) { m.classList.remove('on', 'lvl'); m.style.removeProperty('--lv'); }
+  const said = (l.texts.filter(t => norm(t)).pop() || '').trim();
+  const recr = recorder();
+  if (l.reason === 'audio-capture' && recr) { noRecord = true; try { localStorage.setItem('swsNoRecord', '1'); } catch (e) {} }
+  showHeard(said, null); pendingVoiced = null;
+  if (recr) recr.stop().then(url => { lastClip = url; if (url && $('heard')) { showHeard(said, url); if (pendingVoiced === l) voicedHelp(l); } });
+  if (l.failed) { paintControls(); setSay(micRefused ? 'The microphone is off. A grown-up can check instead.' : 'The microphone could not start (' + l.code + '). Tap to try again.'); return; }
+  const ok = l.ok || l.texts.some(t => match(l.target, t));
+  if (!ok && !l.texts.some(t => norm(t))) {
+    if ((l.peak || 0) > 0.25) { l.voiced = true; setSay('I heard your voice but couldn\'t catch the word. Try once more, a little slower!'); voicedHelp(l); return; }
+    setSay(whyNothing(l)); return;
+  }
+  l.cb(ok, l.texts[l.texts.length-1] || '');
+}
+
+/* ---------- asking for the microphone up front ---------- */
+let micPerm = 'unknown';
+const canAsk = () => !!(window.NATIVE && window.NATIVE.askMic && window.NATIVE.dictation);
+if (canAsk()) {
+  if (!window.NATIVE.web) {
+    window.NATIVE.askMic().then(r => { micPerm = r; if (route.v === 'home') go(route); });
+  } else if (navigator.permissions && navigator.permissions.query) {
+    navigator.permissions.query({ name: 'microphone' }).then(st => {
+      micPerm = st.state === 'granted' ? 'granted' : st.state === 'denied' ? 'denied' : 'unknown';
+      if (route.v === 'home') go(route);
+      st.onchange = () => { micPerm = st.state === 'granted' ? 'granted' : st.state === 'denied' ? 'denied' : 'unknown'; if (route.v === 'home') go(route); };
+    }).catch(() => {});
+  }
+}
+function micBanner() {
+  if (!canAsk() || micPerm === 'granted' || kid().grownUp) return '';
+  const msg = micPerm === 'denied' ? 'The microphone is blocked. Allow it for this site (the padlock by the web address, or the app\'s settings on a phone), then reload.'
+    : micPerm === 'no_mic' ? 'No microphone was found. Plug one in, then tap the button again.'
+    : 'Turn on the microphone so I can hear you read!';
+  return `<section class="micask"><div>${ICON.mic}</div><p>${esc(msg)}</p>${micPerm === 'denied' ? '' : '<button class="btn go" id="micOn">Turn on microphone</button>'}</section>`;
+}
+
+/* ---------- forgiving word matching ---------- */
+const SAME = [
+ ['a','uh','ah','ay','eh','er','huh'],['i','eye','aye','ay','hi'],['to','two','too','2','tu'],['here','hear'],['there','their','theyre'],
+ ['see','sea','c','si'],['be','bee','b'],['you','u','ewe','yew','ya'],['why','y'],['tea','tee','t'],['no','know','nope'],['now','nah'],
+ ['one','won','1','juan'],['for','four','4','fore'],['eight','ate','8'],['by','buy','bye','bi'],['right','write','rite'],['new','knew'],
+ ['sun','son'],['hole','whole'],['red','read'],['read','reed','red'],['road','rode','rowed'],['made','maid'],['week','weak'],['rose','rows'],
+ ['blue','blew'],['pair','pear'],['piece','peace'],['wood','would'],['woods','would'],['its','it'],['threw','through'],['dear','deer'],
+ ['our','hour','are'],['are','r','our'],['is','its','his','iz','ease'],['in','inn','and'],['and','an','in','end','hand','ant','en','n','und'],['the','thee','da','duh','de','tha','thuh'],['an','and','on'],['on','an'],
+ ['at','add','it'],['it','at'],['up','op'],['go','goes'],['yes','yeah','yep','yea'],['oh','o','owe'],['so','sew','sow'],['not','knot','nut'],
+ ['some','sum'],['tail','tale'],['meet','meat'],['sail','sale'],['flower','flour'],['flowers','flours'],['fair','fare'],['hair','hare'],
+ ['knows','nose'],['bear','bare'],['sea','see'],['seen','scene'],['where','wear','ware'],['wear','where'],['which','witch'],['fir','fur'],
+ ['mummy','mommy','mum','mom','mamma','mama','mummie'],['daddy','dad','daddie'],['aunty','auntie','anti','aunt','antie'],
+ ['peter','pita'],['jane','jayne','jain','jen','chain','jean','gene','jay','jain'],['pat','pet','pot'],['pam','pan'],['tom','tum'],['bob','bop'],['ann','anne','an','and'],
+ ['molly','mollie'],['mr','mister'],['mrs','misses','missus'],['ok','okay'],['cafe','caf'],['three','3','free','tree'],['tree','three'],
+ ['five','5'],['six','6','sex'],['nine','9'],['ten','10'],['fourteen','14'],['twenty','20'],['forty','40'],['hallo','hello','hullo'],
+ ['toffee','toffy','toffees'],['lorry','lori','laurie'],['gipsy','gypsy'],['judo','judah'],['dinghy','dingy','dinghie'],['buoy','boy','booey'],
+ ['punch','bunch'],['judy','judie'],['dirk','dirt'],['pop','pope'],['dare','there','dear']
+];
+const SAMEMAP = {};
+for (const g of SAME) for (const k of g) { const set = SAMEMAP[k] || (SAMEMAP[k] = new Set()); g.forEach(x => set.add(x)); }
+const norm = s => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[-–]/g,' ').replace(/['’]/g,'').replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
+function lev(a, b) {
+  const m = a.length, n = b.length; if (!m) return n; if (!n) return m;
+  let p = Array.from({ length: n+1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) { const c = [i]; for (let j = 1; j <= n; j++) c[j] = Math.min(p[j]+1, c[j-1]+1, p[j-1] + (a[i-1] === b[j-1] ? 0 : 1)); p = c; }
+  return p[n];
+}
+function wordOk(t, h, gentle) {
+  if (t === h) return true;
+  if (SAMEMAP[t] && SAMEMAP[t].has(h)) return true;
+  if (t.length >= 3 && (h === t + 's' || h === t + 'es' || t === h + 's' || t.replace(/ies$/, 'y') === h || h.replace(/ies$/, 'y') === t)) return true;
+  const d = lev(t, h);
+  if (t.length >= 8) return d <= (gentle ? 2 : 1);
+  if (t.length >= 4) return d <= 1 && (gentle || t[0] === h[0]);
+  if (t.length === 3 && gentle) return d <= 1 && t[0] === h[0] && t[2] === h[2];
+  return false;
+}
+function match(target, heardText) {
+  const t = norm(target), h = norm(heardText); if (!h) return false;
+  const gentle = kid().gentle;
+  if (h === t || h.replace(/ /g,'') === t.replace(/ /g,'')) return true;
+  const tw = t.split(' '), hw = h.split(' ');
+  if (tw.length > 1) { if ((' ' + h + ' ').includes(' ' + t + ' ')) return true; return tw.every(x => hw.some(y => wordOk(x, y, gentle))); }
+  if (hw.length > 4) return false;
+  return hw.some(y => wordOk(t, y, gentle));
+}
+
+/* ---------- header ---------- */
+function paintHead() {
+  $('stars').textContent = kid().stars;
+  $('stickers').textContent = stickerTotal();
+  $('who').textContent = store.cur;
+}
+function bumpStar() { kid().stars++; save(); paintHead(); const c = $('starChip'); c.classList.remove('bump'); void c.offsetWidth; c.classList.add('bump'); }
+function confetti(n = 70) {
+  const b = $('burst'), cols = ['#e2323f','#ffd23f','#1769c2','#1f9d55','#ff7eb6','#ff9f1c'];
+  b.innerHTML = Array.from({ length: n }, () => `<i style="left:${Math.random()*100}%;background:${pick(cols)};animation-delay:${Math.random()*.6}s;animation-duration:${1.4+Math.random()*1.2}s"></i>`).join('');
+  setTimeout(() => { b.innerHTML = ''; }, 3200);
+}
+
+/* ---------- routing ---------- */
+let route = { v: 'home' };
+let run = null; // current stage run
+function go(r) { hush(); if (listen) { try { dict.stop(); } catch (e) {} listen = null; } route = r; paintHead(); VIEWS[r.v](r); window.scrollTo(0, 0); }
+
+const VIEWS = {
+home() {
+  const nextL = LEVELS.find(l => levelOpen(l.n) && !levelDone(l.n));
+  $('app').innerHTML = micBanner() + `
+  <section class="hero">
+    <div><h1>Read a word, win a star!</h1>
+      <p>12 levels of Peter and Jane key words. Listen, say it back, then pass the test to collect stickers.</p>
+      <div class="row" style="justify-content:flex-start;margin-top:16px">
+        ${nextL ? `<button class="btn go" data-lvl="${nextL.n}">Play level ${nextL.n}</button>` : `<button class="btn go" id="toStickers">All levels done! See stickers</button>`}
+      </div></div>
+    <div class="demo" aria-hidden="true"><div class="sub">Level ${nextL ? nextL.n : 12}</div><div class="word">${esc(nextL ? LEVELS[nextL.n-1].w[0] : 'well done')}</div></div>
+  </section>
+  <section class="path">${LEVELS.map(l => {
+    const open = levelOpen(l.n), done = levelDone(l.n), c = clearedCount(l.n), n = STAGES[l.n-1].length;
+    return `<button class="lvl ${open ? '' : 'lock'} ${done ? 'done' : ''}" data-lvl="${l.n}" ${open ? '' : 'aria-disabled="true"'} aria-label="Level ${l.n}${open ? '' : ', locked'}">
+      ${done ? '<span class="medal">🏅</span>' : open ? '' : `<span class="lk">${ICON.lock}</span>`}
+      <span class="n">${l.n}</span><span class="t">${esc(l.t)}</span><span class="sub">${l.w.length} words · ${c}/${n} stages</span>
+      <span class="bar"><i style="width:${Math.round(c/n*100)}%"></i></span></button>`; }).join('')}
+  </section>`;
+},
+level({ L }) {
+  const st = STAGES[L-1], firstOpen = st.findIndex((_, s) => !isCleared(L, s));
+  $('app').innerHTML = `
+  <div class="top"><button class="btn" data-home aria-label="Back to levels">${ICON.back}</button><h2>Level ${L}: ${esc(LEVELS[L-1].t)}</h2></div>
+  <p class="sub" style="margin-top:-6px">${LEVELS[L-1].w.length} words in ${st.length} stages. Get every word right in a stage's test to win its sticker.</p>
+  <section class="stages">${st.map((w, s) => {
+    const done = isCleared(L, s), open = stageOpen(L, s);
+    return `<button class="stg ${done ? 'done' : open ? (s === firstOpen ? 'next' : '') : 'lock'}" ${open ? `data-stage="${s}"` : 'aria-disabled="true"'} aria-label="Stage ${s+1}${done ? ', done' : open ? '' : ', locked'}">${done ? stickerFor(L, s) : s+1}${done ? `<small>${s+1}</small>` : ''}</button>`; }).join('')}
+  </section>`;
+},
+learn() { paintPlay(); },
+test() { paintPlay(); },
+ready() {
+  $('app').innerHTML = `<section class="play">
+    <span class="phase">Stage ${run.s+1} · Test time</span>
+    <h2 style="font-size:clamp(30px,6vw,46px)">You learnt ${run.words.length} words!</h2>
+    <p style="font-size:20px;max-width:30ch;margin:0">Now read each card by yourself. Get them all right to win a sticker.</p>
+    <div class="reveal" style="opacity:.25;filter:grayscale(1)">${stickerFor(run.L, run.s)}</div>
+    <div class="row"><button class="btn" id="relearn">Learn again</button><button class="btn go" id="startTest">Start the test</button></div></section>`;
+},
+result() {
+  const pass = run.missed.length === 0, L = run.L, s = run.s;
+  if (pass) {
+    const firstTime = !isCleared(L, s);
+    kid().cleared[L + '-' + s] = Date.now(); save(); paintHead();
+    const lvlNow = levelDone(L);
+    confetti(lvlNow ? 140 : 70);
+    const nextS = s + 1 < STAGES[L-1].length ? s + 1 : null;
+    $('app').innerHTML = `<section class="play">
+      <span class="phase">Stage ${s+1} passed</span>
+      <h2 style="font-size:clamp(32px,6vw,50px)">${lvlNow && firstTime ? `Level ${L} complete!` : 'All correct!'}</h2>
+      <div class="reveal">${lvlNow && firstTime ? '🏅' : stickerFor(L, s)}</div>
+      <p style="font-size:20px;margin:0">${lvlNow && firstTime ? `You won the level ${L} medal${L < 12 ? ` and opened level ${L+1}` : ''}!` : firstTime ? 'A new sticker for your sticker book!' : 'You passed again. Super practice!'}</p>
+      <div class="row">
+        <button class="btn" id="toStickers">Sticker book</button>
+        ${nextS !== null ? `<button class="btn go" data-play="${L}-${nextS}">Next stage</button>` : L < 12 ? `<button class="btn go" data-lvl="${L+1}">Go to level ${L+1}</button>` : `<button class="btn go" data-home>Back to levels</button>`}
+      </div></section>`;
+    say(lvlNow && firstTime ? `Hooray! Level ${L} complete!` : pick(PRAISE));
+  } else {
+    const got = run.words.length - run.missed.length;
+    $('app').innerHTML = `<section class="play">
+      <span class="phase">Stage ${s+1} test</span>
+      <h2 style="font-size:clamp(30px,6vw,46px)">You read ${got} of ${run.words.length}!</h2>
+      <p style="font-size:20px;margin:0">So close. Let's practise these words, then try the test again:</p>
+      <div class="missed word">${run.missed.map(w => `<span>${esc(w)}</span>`).join('')}</div>
+      <div class="row"><button class="btn" data-lvl="${L}">Stages</button><button class="btn go" id="practise">Practise these</button></div></section>`;
+    say('Good try! Let\'s practise.');
+  }
+},
+stickers() {
+  $('app').innerHTML = `
+  <div class="top"><button class="btn" data-home aria-label="Back to levels">${ICON.back}</button><h2>${esc(store.cur)}'s sticker book</h2></div>
+  <section class="album">${LEVELS.map(l => {
+    const st = STAGES[l.n-1];
+    return `<div class="page"><h3>Level ${l.n} · ${esc(l.t)}</h3><div class="slots">${st.map((_, s) => isCleared(l.n, s)
+      ? `<span class="got" style="--r:${((l.n*7+s*13)%11)-5}deg" title="Stage ${s+1}">${stickerFor(l.n, s)}</span>`
+      : `<span aria-label="Stage ${s+1} not won yet"></span>`).join('')}${levelDone(l.n) ? '<span class="got medal" style="--r:3deg" title="Level medal">🏅</span>' : '<span aria-label="Level medal not won yet">🏅</span>'.replace('🏅','')}</div></div>`; }).join('')}
+  </section>`;
+}
+};
+
+/* ---------- a stage run ---------- */
+function startStage(L, s, only) {
+  const words = STAGES[L-1][s];
+  run = { L, s, words, phase: 'learn', queue: (only || words).slice(), i: 0, tries: 0, missed: [], results: [] };
+  go({ v: 'learn', L, s });
+  setTimeout(() => sayCard(), 350);
+}
+function startTest() {
+  run.phase = 'test'; run.queue = shuffle(run.words); run.i = 0; run.tries = 0; run.missed = []; run.results = [];
+  go({ v: 'test', L: run.L, s: run.s });
+  setTimeout(() => setSay('Can you read this word?'), 50);
+  say('Can you read this word?');
+}
+const curWord = () => run.queue[run.i];
+function sayCard() { if (run && run.phase === 'learn') { setSay('Listen…'); say(curWord()).then(() => { if (route.v === 'learn') setSay(useMic() ? 'Your turn! Tap the red button and say it.' : 'Your turn! Say the word.'); }); } }
+function setSay(t) { const e = $('say'); if (e) e.textContent = t; }
+
+function paintPlay() {
+  const learn = run.phase === 'learn', w = curWord();
+  $('app').innerHTML = `
+  <div class="top"><button class="btn" data-lvl="${run.L}" aria-label="Back to stages">${ICON.back}</button>
+    <span class="phase">Level ${run.L} · Stage ${run.s+1} · ${learn ? 'Learn' : 'Test'}</span></div>
+  <section class="play">
+    <div class="dots">${run.queue.map((_, i) => `<i class="${run.results[i] === true ? 'ok' : run.results[i] === false ? 'bad' : i === run.i ? 'on' : ''}"></i>`).join('')}</div>
+    <div class="flash pop" id="card"><div class="word">${esc(w)}</div>${learn ? `<button class="hear" id="hear" aria-label="Hear the word">${ICON.spk}</button>` : ''}</div>
+    <div class="say" id="say"></div>
+    <div class="heard" id="heard"></div>
+    <div id="ctl"></div>
+  </section>`;
+  paintControls();
+}
+function paintControls() {
+  const c = $('ctl'); if (!c || !run) return;
+  if (run.waitNext) { c.innerHTML = `<button class="btn go" id="next">Next word</button>`; return; }
+  if (useMic()) c.innerHTML = `<button class="mic" id="mic" aria-label="Tap and say the word">${ICON.mic}</button><p class="sub" style="margin:10px 0 0">Tap, then say the word</p>`;
+  else if (!dictKnown && !kid().grownUp) c.innerHTML = `<button class="mic" disabled aria-label="Microphone getting ready">${ICON.mic}</button><p class="sub">Getting the microphone ready…</p>`;
+  else c.innerHTML = `${kid().grownUp ? '' : `<p class="sub" style="margin:0 0 8px;max-width:44ch">${esc(micNote)}</p>`}<p class="sub" style="margin:0 0 8px">Grown-up: did they read it right?</p><div class="gu"><button class="btn go" id="guYes">${ICON.yes} Yes</button><button class="btn" id="guNo" style="background:var(--red);color:#fff">${ICON.no} Not yet</button></div>`;
+}
+function verdict(ok) {
+  const card = $('card'), w = curWord();
+  if (!card) return;
+  card.classList.remove('pop', 'no', 'yes');
+  void card.offsetWidth;
+  if (run.phase === 'learn') {
+    if (ok) { card.classList.add('yes'); bumpStar(); const p = pick(PRAISE); setSay(p); say(p); setTimeout(advance, 1300); }
+    else {
+      run.tries++; card.classList.add('no');
+      if (run.tries >= 3) { setSay(`It says “${w}”. Let's keep going!`); say(w); run.waitNext = true; paintControls(); }
+      else { setSay('Almost! Listen again…'); say('Listen again. ' + w).then(() => { if (route.v === 'learn') setSay('Your turn!'); }); }
+    }
+  } else {
+    if (ok) { card.classList.add('yes'); bumpStar(); run.results[run.i] = true; const p = pick(PRAISE); setSay(p); say(p); setTimeout(advance, 1200); }
+    else if (run.tries === 0) { run.tries = 1; card.classList.add('no'); setSay('Try once more!'); say('Try once more!'); }
+    else {
+      card.classList.add('no'); run.results[run.i] = false; run.missed.push(w);
+      setSay(`This word is “${w}”.`); say('This word is ' + w);
+      run.waitNext = true; paintControls();
+    }
+  }
+}
+function advance() {
+  run.waitNext = false; run.tries = 0;
+  if (run.i + 1 < run.queue.length) { run.i++; paintPlay(); if (run.phase === 'learn') setTimeout(sayCard, 300); else setSay('Can you read this word?'); return; }
+  if (run.phase === 'learn') go({ v: 'ready', L: run.L, s: run.s });
+  else go({ v: 'result', L: run.L, s: run.s });
+}
+
+/* ---------- grown-ups panel ---------- */
+function openPanel(msg) {
+  const k = kid(), names = Object.keys(store.kids);
+  const d = $('dlg');
+  d.innerHTML = `<h3>Grown-ups</h3>
+  <div class="field" style="display:block"><label>Learner</label>
+    <div class="kids">${names.map(n => `<button data-kid="${esc(n)}" class="${n === store.cur ? 'on' : ''}">${esc(n)}</button>`).join('')}</div>
+    <form id="addKid" class="row" style="justify-content:flex-start;flex-wrap:nowrap"><input type="text" id="kidName" maxlength="20" placeholder="Child's name" aria-label="New learner name"><button class="btn" type="submit">Add</button></form>
+  </div>
+  <div class="field"><label for="optGentle">Gentle listening<small>Accepts close sounds, as young voices are hard for the microphone to hear.</small></label><input type="checkbox" id="optGentle" ${k.gentle ? 'checked' : ''}></div>
+  <div class="field"><label for="optGu">Grown-up checks instead of the microphone<small>You tap Yes or Not yet after each word.</small></label><input type="checkbox" id="optGu" ${k.grownUp ? 'checked' : ''}></div>
+  <div class="field"><label>Start ${esc(store.cur)} again<small>Clears this learner's stars and stickers.</small></label><button class="btn" id="reset" style="min-height:44px;font-size:16px">Reset</button></div>
+  <p class="note"><b>Microphone:</b> ${esc(micNote)}<br>${window.NATIVE ? 'Progress saves on this device and browser.' : 'Progress saves on this account.'}</p>
+  <div class="row" style="margin-top:12px"><button class="btn go" id="closeDlg">Done</button></div>`;
+  if (!d.open) d.showModal();
+}
+
+/* ---------- events ---------- */
+document.addEventListener('click', e => {
+  const t = e.target.closest('button,[data-lvl],[data-stage],[data-play],[data-home]');
+  if (!t) return;
+  if (t.id === 'micOn') { t.disabled = true; window.NATIVE.askMic().then(r => { micPerm = r; if (r === 'denied') micRefused = true; go({ v: 'home' }); if (r === 'granted') say('Thank you! Now I can hear you.'); }); return; }
+  if (t.id === 'guOk') { const l = pendingVoiced; pendingVoiced = null; if (l && run && curWord() === l.target) verdict(true); return; }
+  if (t.id === 'playMe') { if (lastClip) { hush(); try { const a = new Audio(lastClip); a.play().catch(() => {}); } catch (e) {} } return; }
+  if (t.id === 'mic') { if (!listen && run) startListen(curWord(), ok => verdict(ok)); return; }
+  if (t.id === 'hear') { if (!listen) say(curWord()); return; }
+  if (t.id === 'guYes') return verdict(true);
+  if (t.id === 'guNo') return verdict(false);
+  if (t.id === 'next') { if (run.phase === 'test' || run.waitNext) advance(); return; }
+  if (t.id === 'startTest') return startTest();
+  if (t.id === 'relearn') return startStage(run.L, run.s);
+  if (t.id === 'practise') return startStage(run.L, run.s, run.missed);
+  if (t.id === 'toStickers' || t.id === 'stickChip') return go({ v: 'stickers' });
+  if (t.id === 'who') return openPanel();
+  if (t.id === 'closeDlg') return $('dlg').close();
+  if (t.id === 'reset') {
+    if (t.dataset.sure) { store.kids[store.cur] = blankKid(); save(); $('dlg').close(); go({ v: 'home' }); }
+    else { t.dataset.sure = '1'; t.textContent = 'Tap again to reset'; t.style.background = 'var(--red)'; t.style.color = '#fff'; }
+    return;
+  }
+  if (t.dataset.kid) { store.cur = t.dataset.kid; save(); openPanel(); go({ v: 'home' }); return; }
+  if (t.hasAttribute('data-home')) return go({ v: 'home' });
+  if (t.dataset.lvl) { const L = +t.dataset.lvl; if (levelOpen(L)) go({ v: 'level', L }); else { say('Finish level ' + (L-1) + ' first!'); } return; }
+  if (t.dataset.stage) return startStage(route.L, +t.dataset.stage);
+  if (t.dataset.play) { const [L, s] = t.dataset.play.split('-').map(Number); return startStage(L, s); }
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'optGentle') { kid().gentle = e.target.checked; save(); }
+  if (e.target.id === 'optGu') { kid().grownUp = e.target.checked; save(); paintControls(); }
+});
+document.addEventListener('submit', e => {
+  if (e.target.id !== 'addKid') return;
+  e.preventDefault();
+  const n = $('kidName').value.trim().slice(0, 20);
+  if (!n) return;
+  if (!store.kids[n]) store.kids[n] = blankKid();
+  if (Object.keys(store.kids).length > 1 && store.kids.Reader && store.cur === 'Reader' && !Object.keys(store.kids.Reader.cleared).length && !store.kids.Reader.stars) delete store.kids.Reader;
+  store.cur = n; save(); openPanel(); go({ v: 'home' });
+});
+addEventListener('keydown', e => {
+  if ((route.v === 'learn' || route.v === 'test') && e.key === ' ' && $('mic') && !listen && document.activeElement === document.body) { e.preventDefault(); startListen(curWord(), ok => verdict(ok)); }
+});
+
+/* ---------- start ---------- */
+const hot = window.claude && window.claude.hot;
+if (hot) hot.snapshot(() => ({ v: ['home','level','stickers'].includes(route.v) ? route.v : (route.L ? 'level' : 'home'), L: route.L }));
+const start = d => { const r = d && d.v && VIEWS[d.v] && (d.v !== 'level' || levelOpen(d.L)) ? d : { v: 'home' }; go(r); };
+if (hot && hot.ready) hot.ready(start); else start(hot && hot.data || {});
+}
+</script>
+</body>
+</html>

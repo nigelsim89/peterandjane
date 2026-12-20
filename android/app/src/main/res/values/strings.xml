@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Sight Word Stars</string>
+    <string name="title_activity_main">Sight Word Stars</string>
+    <string name="package_name">com.sightwordstars.app</string>
+    <string name="custom_url_scheme">com.sightwordstars.app</string>
+</resources>
