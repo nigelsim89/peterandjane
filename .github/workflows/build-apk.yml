@@ -26,7 +26,12 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
+      - name: Prepare the Android SDK
+        run: |
+          echo "Android SDK: $ANDROID_HOME"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-36" "build-tools;36.0.0" > /dev/null || true
 
       - name: Install packages and copy the app in
         working-directory: ${{ env.PROJECT_DIR }}
